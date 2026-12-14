@@ -1,48 +1,189 @@
 "use client";
 import {useCallback,useEffect,useRef} from "react";
-import {waCancel,waNewSession,waVoiceApproval} from "@/lib/whatsapp";
-import {api} from "@/lib/api";
-import {executeTool} from "@/lib/tool-executor";
-import {useRooH} from "@/lib/store";
-import {audioStream,releaseAudioMedia,requestAudioMedia} from "@/lib/media-session";
-import {AdaptiveAudioBuffer,AdaptiveVoiceActivityGate,applyMicrophoneMute,backoffMs,pcmRms,schedulePCMChunk,stateTransition,websocketHighWaterMark,type VoiceRuntimeState} from "@/lib/voice-runtime";
+import {api} from "../lib/api";
+import {executeTool} from "../lib/tool-executor";
+import {useRooH} from "../lib/store";
+import {releaseAudioMedia,requestAudioMedia} from "../lib/media-session";
+import {waNewSession} from "../lib/whatsapp";
+import type {VoiceState} from "../lib/types";
 
-type TokenResponse={ok:boolean;token?:string;model?:string;system_instruction?:string;tools?: Array<Record<string,unknown>>;error?:string};
-let whatsappUtterance='';
-const LIVE_ENDPOINT="wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
-const INPUT_SAMPLE_RATE=16000;
-
-function floatToPCM16(input:Float32Array){const out=new Int16Array(input.length);for(let i=0;i<input.length;i++)out[i]=Math.max(-1,Math.min(1,input[i]))*0x7fff;return out}
-function base64(bytes:ArrayBufferLike|Uint8Array){const view=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);let s="";for(let i=0;i<view.length;i+=0x8000)s+=String.fromCharCode(...view.subarray(i,i+0x8000));return btoa(s)}
-function from64(s:string){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer}
+type Session={id:string;token:string;idle_seconds:number};
+type Runtime={session?:Session;pc?:RTCPeerConnection;dc?:RTCDataChannel;media?:MediaStream;
+  audio?:HTMLAudioElement;ctx?:AudioContext;raf?:number;poll?:ReturnType<typeof setInterval>;
+  recovery?:ReturnType<typeof setTimeout>;setup?:ReturnType<typeof setTimeout>;ready:boolean;
+  abort:AbortController;closed:boolean;seen:Set<string>;inputSpeaking:boolean;outputSpeaking:boolean};
 
 export function useLiveVoice(){
-  const socket=useRef<WebSocket|null>(null),inputCtx=useRef<AudioContext|null>(null),outputCtx=useRef<AudioContext|null>(null),stream=useRef<MediaStream|null>(null),source=useRef<MediaStreamAudioSourceNode|null>(null),processor=useRef<ScriptProcessorNode|null>(null),silentGain=useRef<GainNode|null>(null),reconnectTimer=useRef<ReturnType<typeof setTimeout>|null>(null),reasonTimer=useRef<ReturnType<typeof setTimeout>|null>(null),manuallyClosed=useRef(false),connectionAttempt=useRef(0),sessionReady=useRef(false),greeted=useRef(false),playQueue=useRef<AudioBufferSourceNode[]>([]),playAt=useRef(0),playbackChain=useRef(Promise.resolve()),playbackEpoch=useRef(0),reconnectCount=useRef(0),audioBuffer=useRef(new AdaptiveAudioBuffer()),speechGate=useRef(new AdaptiveVoiceActivityGate()),preRoll=useRef<Float32Array[]>([]),inputPaused=useRef(false),turnFinished=useRef(false),silenceFrames=useRef(0);
-  const set=useRooH(x=>x.set),add=useRooH(x=>x.addTranscript);
-  const setVoiceState=useCallback((next:VoiceRuntimeState,error?:string)=>{const current=useRooH.getState().voice as VoiceRuntimeState;const resolved=stateTransition(current,next);set({voice:resolved,error:error ?? undefined})},[set]);
-  const stopPlayback=useCallback(()=>{playbackEpoch.current+=1;for(const node of playQueue.current){try{node.stop()}catch{}}playQueue.current=[];playAt.current=0;playbackChain.current=Promise.resolve();audioBuffer.current.reset();turnFinished.current=false},[]);
-  const stopInput=useCallback(()=>{processor.current?.disconnect();source.current?.disconnect();silentGain.current?.disconnect();if(inputCtx.current && inputCtx.current.state !== "closed"){void inputCtx.current.close().catch(()=>undefined)};stream.current?.getTracks().forEach(track=>track.stop());processor.current=null;source.current=null;silentGain.current=null;stream.current=null;inputCtx.current=null;speechGate.current.reset();preRoll.current=[];inputPaused.current=false},[]);
-  const playPCM=useCallback((data:string,mime:string,epoch:number)=>{if(epoch!==playbackEpoch.current)return;const rate=Number(mime.match(/rate=(\d+)/)?.[1]||24000);if(!outputCtx.current)outputCtx.current=new AudioContext({sampleRate:rate,latencyHint:"playback"});const ctx=outputCtx.current;const pcm=new Int16Array(from64(data));const buffer=ctx.createBuffer(1,pcm.length,rate);const samples=buffer.getChannelData(0);for(let i=0;i<pcm.length;i++)samples[i]=pcm[i]/32768;const node=ctx.createBufferSource();node.buffer=buffer;node.connect(ctx.destination);const lead=audioBuffer.current.observe(performance.now()/1000,buffer.duration);const timing=schedulePCMChunk(ctx.currentTime,playAt.current,buffer.duration,lead);node.start(timing.startAt);playAt.current=timing.queuedUntil;playQueue.current.push(node);node.onended=()=>{playQueue.current=playQueue.current.filter(item=>item!==node);if(!playQueue.current.length&&epoch===playbackEpoch.current&&turnFinished.current){setVoiceState("listening");}};setVoiceState("speaking");if(ctx.state==="suspended")void ctx.resume().catch(()=>undefined)},[setVoiceState]);
-  const startInput=useCallback(async(ws:WebSocket,media:MediaStream)=>{if(!media.active||socket.current!==ws)return;applyMicrophoneMute(media,useRooH.getState().micMuted);const ctx=inputCtx.current ?? new AudioContext({sampleRate:INPUT_SAMPLE_RATE,latencyHint:"interactive"});inputCtx.current=ctx;await ctx.resume();if(socket.current!==ws||!sessionReady.current)return;if(!source.current){source.current=ctx.createMediaStreamSource(media)};const procedure=ctx.createScriptProcessor(1024,1,1);processor.current=procedure;const silent=ctx.createGain();silent.gain.value=0;silentGain.current=silent;procedure.onaudioprocess=(event)=>{if(ws.readyState!==WebSocket.OPEN||!sessionReady.current||socket.current!==ws)return;if(useRooH.getState().micMuted){speechGate.current.reset();preRoll.current=[];set({amplitude:0});return}const samples=new Float32Array(event.inputBuffer.getChannelData(0));const rms=pcmRms(samples);set({amplitude:Math.min(1,rms*6)});const voice=useRooH.getState().voice;if(voice==="speaking"||voice==="processing"){speechGate.current.reset();preRoll.current=[];silenceFrames.current=0;return}const decision=speechGate.current.next(rms);preRoll.current.push(samples);if(preRoll.current.length>8)preRoll.current.shift();silenceFrames.current++;const keepAlive=!decision.speech&&!decision.speechEnded&&silenceFrames.current>=32;if(!decision.speech&&!decision.speechEnded&&!keepAlive)return;const connection=(navigator as Navigator & {connection?:{effectiveType?:string}}).connection;if(ws.bufferedAmount>websocketHighWaterMark(connection?.effectiveType)){if(!inputPaused.current){inputPaused.current=true;set({error:"ارسال صدا کند شده است؛ کیفیت اتصال اینترنت را بررسی کنید."})}return}inputPaused.current=false;if(reasonTimer.current){clearTimeout(reasonTimer.current);reasonTimer.current=null}const frames=decision.speechStarted?[...preRoll.current]:[samples];for(const frame of frames)ws.send(JSON.stringify({realtimeInput:{audio:{data:base64(floatToPCM16(frame).buffer),mimeType:"audio/pcm;rate=16000"}}}));silenceFrames.current=0;if(decision.speechEnded){ws.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}));reasonTimer.current=setTimeout(()=>{if(useRooH.getState().voice!=="speaking"&&useRooH.getState().voice!=="processing")setVoiceState("listening")},900)}};source.current.connect(procedure);procedure.connect(silent);silent.connect(ctx.destination)},[set,setVoiceState]);
-  const disconnect=useCallback(()=>{whatsappUtterance="";void waNewSession().catch(()=>{});connectionAttempt.current+=1;manuallyClosed.current=true;sessionReady.current=false;if(reconnectTimer.current){clearTimeout(reconnectTimer.current);reconnectTimer.current=null}if(reasonTimer.current){clearTimeout(reasonTimer.current);reasonTimer.current=null}if(socket.current){if(socket.current.readyState===WebSocket.OPEN){try{socket.current.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}))}catch{}}if(socket.current.readyState===WebSocket.OPEN||socket.current.readyState===WebSocket.CONNECTING)socket.current.close(1000,"client disconnect")}socket.current=null;stopInput();releaseAudioMedia();if(outputCtx.current && outputCtx.current.state !== "closed"){void outputCtx.current.close().catch(()=>undefined)}outputCtx.current=null;stopPlayback();setVoiceState("disconnected", "Voice session ended.");set({amplitude:0})},[set, setVoiceState, stopInput, stopPlayback]);
+  const runtime=useRef<Runtime | undefined>(undefined);
+  const set=useRooH(s=>s.set);
+  const state=useCallback((voice:VoiceState,error?:string)=>set({voice,error}),[set]);
+  const request=useCallback(async(run:Runtime,path:string,body?:unknown)=>{
+    const r=await fetch(`${api.base}/api/voice/sessions/${run.session!.id}${path}`,{
+      method:body===undefined?"GET":"POST",cache:"no-store",signal:AbortSignal.any([run.abort.signal,AbortSignal.timeout(10000)]),
+      headers:{Authorization:`Bearer ${run.session!.token}`,"Content-Type":"application/json"},
+      body:body===undefined?undefined:JSON.stringify(body)});
+    const data=await r.json().catch(()=>({}));
+    if(!r.ok)throw Object.assign(new Error(data.detail||"Voice server unavailable."),{status:r.status});
+    return data;
+  },[]);
+  const stop=useCallback((run:Runtime,reason="Voice session ended.",failed=false)=>{
+    if(run.closed)return;
+    run.closed=true;
+    clearInterval(run.poll);clearTimeout(run.recovery);clearTimeout(run.setup);
+    if(run.raf)cancelAnimationFrame(run.raf);
+    run.abort.abort();
+    run.dc?.close();run.pc?.close();run.media?.getTracks().forEach(t=>t.stop());releaseAudioMedia();
+    if(run.audio){run.audio.pause();run.audio.srcObject=null;run.audio.remove()}
+    if(run.ctx)void run.ctx.close().catch(()=>{});
+    if(run.session)void fetch(`${api.base}/api/voice/sessions/${run.session.id}/end`,{
+      method:"POST",keepalive:true,headers:{Authorization:`Bearer ${run.session.token}`},
+    }).catch(()=>{});
+    if(runtime.current===run){runtime.current=undefined;set({voice:failed?"error":"disconnected",error:failed?reason:undefined,amplitude:0});
+      window.dispatchEvent(new CustomEvent("rooh:output-amplitude",{detail:0}));
+      window.dispatchEvent(new CustomEvent("rooh:voice-ended",{detail:reason}));}
+    void waNewSession().catch(()=>{});
+  },[set]);
+  const disconnect=useCallback(()=>{if(runtime.current)stop(runtime.current)},[stop]);
+  const resumePlayback=useCallback(()=>{
+    const run=runtime.current;if(!run||run.closed)return;
+    // Run both operations directly inside the click's user activation.
+    void run.ctx?.resume().catch(()=>{});
+    void run.audio?.play().then(()=>set({voicePlaybackBlocked:false,error:undefined}))
+      .catch(()=>set({voicePlaybackBlocked:true,error:"برای شنیدن پاسخ، دکمهٔ فعال‌کردن پخش صدا را بزنید."}));
+  },[set]);
   const connect=useCallback(async()=>{
-    if(socket.current?.readyState===WebSocket.OPEN||socket.current?.readyState===WebSocket.CONNECTING)return;const attempt=++connectionAttempt.current;manuallyClosed.current=false;sessionReady.current=false;setVoiceState(reconnectCount.current?"reconnecting":"connecting");
+    if(runtime.current&&!runtime.current.closed)return;
+    const run:Runtime={abort:new AbortController(),closed:false,seen:new Set(),inputSpeaking:false,outputSpeaking:false,ready:false};
+    runtime.current=run;set({voicePlaybackBlocked:false});state("connecting");
+    // The server owns inactivity limits; a second browser timer can end a
+    // response while its audio or tool result is still in flight.
+    const ready=()=>{
+      if(run.closed||run.ready||run.pc?.connectionState!=="connected"||run.dc?.readyState!=="open")return;
+      run.ready=true;clearTimeout(run.setup);
+      void request(run,"/ready",{}).catch(error=>{if(!run.closed)stop(run,error instanceof Error?error.message:"Voice connection failed.",true)});
+      run.media?.getAudioTracks().forEach(t=>{t.enabled=!useRooH.getState().micMuted});
+      state("listening");
+    };
     try{
-      whatsappUtterance="";await waNewSession().catch(()=>{});
-      await requestAudioMedia();if(attempt!==connectionAttempt.current||manuallyClosed.current){if(manuallyClosed.current)releaseAudioMedia();return}const media=audioStream();if(!media)throw new Error("Microphone is unavailable");applyMicrophoneMute(media,useRooH.getState().micMuted);stream.current=media;
-      const response=await fetch(`${api.base}/api/live/token`,{method:"POST"});const auth=await response.json() as TokenResponse;if(attempt!==connectionAttempt.current||manuallyClosed.current){media.getTracks().forEach(track=>track.stop());return}if(!response.ok||!auth.ok||!auth.token||!auth.model)throw new Error(auth.error||"Could not create a Gemini Live token.");
-      const ws=new WebSocket(`${LIVE_ENDPOINT}?access_token=${encodeURIComponent(auth.token)}`);socket.current=ws;
-      ws.onopen=()=>{if(attempt!==connectionAttempt.current||manuallyClosed.current){ws.close();return}const model=auth.model!.startsWith("models/")?auth.model:`models/${auth.model}`;ws.send(JSON.stringify({setup:{model,generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}},realtimeInputConfig:{automaticActivityDetection:{startOfSpeechSensitivity:"START_SENSITIVITY_LOW",endOfSpeechSensitivity:"END_SENSITIVITY_LOW",prefixPaddingMs:300,silenceDurationMs:1000},activityHandling:"NO_INTERRUPTION"},systemInstruction:{parts:[{text:auth.system_instruction||""}]},tools:[{functionDeclarations:auth.tools||[]}],inputAudioTranscription:{},outputAudioTranscription:{}}}))};
-      ws.onmessage=async event=>{if(attempt!==connectionAttempt.current||socket.current!==ws)return;const payload=typeof event.data==="string"?event.data:event.data instanceof Blob?await event.data.text():event.data instanceof ArrayBuffer?new TextDecoder().decode(event.data):String(event.data);if(attempt!==connectionAttempt.current||socket.current!==ws)return;const message=JSON.parse(payload);if(message.setupComplete){sessionReady.current=true;reconnectCount.current=0;await startInput(ws,media);if(attempt!==connectionAttempt.current||socket.current!==ws)return;if(!greeted.current){greeted.current=true;setVoiceState("processing");ws.send(JSON.stringify({clientContent:{turns:[{role:"user",parts:[{text:"جلسه صوتی تازه آغاز شد؛ حالا معرفی کوتاه آغاز جلسه را بگو."}]}],turnComplete:true}}))}else setVoiceState("listening");return}const content=message.serverContent;if(content?.interrupted){void waCancel().catch(()=>{});
-        // Gemini may hear speaker echo as a barge-in. Do not clear queued audio;
-        // explain the pause and return to listening unless the local mic also
-        // detected sustained user speech.
-        if(!speechGate.current.isSpeaking){set({error:"Gemini مکث کرد؛ ممکن است صدای بلندگو یا نویز به‌عنوان صحبت تشخیص داده شده باشد."});setVoiceState("interrupted");if(reasonTimer.current)clearTimeout(reasonTimer.current);reasonTimer.current=setTimeout(()=>{if(useRooH.getState().voice==="interrupted")setVoiceState("listening")},1200)}else setVoiceState("interrupted");
-      }if(content?.inputTranscription?.text){whatsappUtterance+=content.inputTranscription.text;add("user",content.inputTranscription.text)}if(content?.outputTranscription?.text)add("assistant",content.outputTranscription.text);for(const part of content?.modelTurn?.parts||[]){if(part.inlineData?.data){const epoch=playbackEpoch.current;playbackChain.current=playbackChain.current.then(()=>playPCM(part.inlineData.data,part.inlineData.mimeType||"audio/pcm;rate=24000",epoch)).catch(()=>undefined)}}if(content?.turnComplete){const utterance=whatsappUtterance;whatsappUtterance="";try{const result=await waVoiceApproval(utterance);if(result&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({clientContent:{turns:[{role:"user",parts:[{text:`WhatsApp confirmation controller actual result: ${JSON.stringify(result)}. Report this accurately. SENT means accepted, not confirmed delivered.`}]}],turnComplete:true}}))}catch(error){set({error:error instanceof Error?error.message:"WhatsApp confirmation failed"})}await playbackChain.current;if(attempt!==connectionAttempt.current||socket.current!==ws)return;turnFinished.current=true;if(!playQueue.current.length){turnFinished.current=false;setVoiceState("listening");}}for(const call of message.toolCall?.functionCalls||[]){setVoiceState("processing");try{const result=await executeTool(call.name,call.args||{});if(attempt!==connectionAttempt.current||socket.current!==ws||ws.readyState!==WebSocket.OPEN)return;ws.send(JSON.stringify({toolResponse:{functionResponses:[{id:call.id,name:call.name,response:{ok:true,...result}}]}}))}catch(error){if(attempt!==connectionAttempt.current||socket.current!==ws||ws.readyState!==WebSocket.OPEN)return;const detail=error instanceof Error?error.message:"Tool failed";ws.send(JSON.stringify({toolResponse:{functionResponses:[{id:call.id,name:call.name,response:{ok:false,error:detail}}]}}));set({error:detail})}}};
-      ws.onerror=()=>{if(attempt===connectionAttempt.current&&socket.current===ws)setVoiceState("error","Direct Gemini connection failed. Check the VPN route to generativelanguage.googleapis.com.")};
-      ws.onclose=event=>{if(socket.current===ws)socket.current=null;if(attempt!==connectionAttempt.current)return;whatsappUtterance="";void waNewSession().catch(()=>{});sessionReady.current=false;stopInput();stopPlayback();if(manuallyClosed.current)return;const reason=(event.reason||"");const location=reason.includes("location")||reason.includes("region")?" The VPN exit region is not supported.":"";if(reconnectCount.current >= 4){setVoiceState("error",`Gemini Live closed the direct connection.${location}`);return;}const delay=backoffMs(reconnectCount.current);reconnectCount.current+=1;setVoiceState("reconnecting",`Direct connection lost.${location} Reconnecting in ${Math.round(delay/1000)}s…`);reconnectTimer.current=setTimeout(()=>window.dispatchEvent(new Event("rooh:reconnect")),delay)};
-    }catch(error){if(attempt!==connectionAttempt.current)return;stopInput();releaseAudioMedia();setVoiceState("error",error instanceof Error?error.message:"Could not start Gemini Live.");}
-  },[add,playPCM,set,setVoiceState,startInput,stopInput,stopPlayback]);
-  useEffect(()=>{const linked=()=>{const ws=socket.current;if(ws?.readyState===WebSocket.OPEN&&sessionReady.current)ws.send(JSON.stringify({clientContent:{turns:[{role:"user",parts:[{text:"The WhatsApp controller reports CONNECTED. Tell me my WhatsApp account is now connected."}]}],turnComplete:true}}))};window.addEventListener("rooh:whatsapp-connected",linked);const retry=()=>{if(!manuallyClosed.current){void connect()}};const mute=(event:Event)=>{const detail=(event as CustomEvent<boolean>).detail;if(stream.current)applyMicrophoneMute(stream.current,detail);if(detail){speechGate.current.reset();preRoll.current=[];set({amplitude:0});if(socket.current?.readyState===WebSocket.OPEN&&sessionReady.current)socket.current.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}))}};window.addEventListener("rooh:reconnect",retry);window.addEventListener("rooh:mute",mute);return()=>{window.removeEventListener("rooh:whatsapp-connected",linked);window.removeEventListener("rooh:reconnect",retry);window.removeEventListener("rooh:mute",mute);disconnect()};},[connect,disconnect]);
-  return{connect,disconnect};
+      if(!window.isSecureContext||!window.RTCPeerConnection)throw new Error("Voice requires HTTPS or localhost and a WebRTC-capable browser.");
+      run.setup=setTimeout(()=>stop(run,"Voice connection timed out. Please try again.",true),45000);
+      const media=await requestAudioMedia();
+      if(run.closed){if(!runtime.current)releaseAudioMedia();return}
+      run.media=media;media.getAudioTracks().forEach(t=>{t.enabled=false;t.onended=()=>{if(!run.closed)stop(run,"میکروفون قطع شد. اتصال دستگاه و مجوز مرورگر را بررسی کنید.",true)}});
+      void waNewSession().catch(()=>{});
+      const ctx=new AudioContext();run.ctx=ctx;
+      // A suspended analyser must not block WebRTC setup. Browsers can require
+      // another user gesture before allowing the audio context to resume.
+      void ctx.resume().catch(()=>{});if(run.closed)return;
+      const input=ctx.createAnalyser();input.fftSize=256;ctx.createMediaStreamSource(media).connect(input);
+      let output:AnalyserNode|undefined;
+      const sample=()=>{
+        if(run.closed)return;
+        const level=(node:AnalyserNode)=>{const data=new Float32Array(node.fftSize);node.getFloatTimeDomainData(data);return Math.min(1,Math.sqrt(data.reduce((a,v)=>a+v*v,0)/data.length)*5)};
+        set({amplitude:useRooH.getState().micMuted?0:level(input)});
+        if(output)window.dispatchEvent(new CustomEvent("rooh:output-amplitude",{detail:level(output)}));
+        run.raf=requestAnimationFrame(sample);
+      };sample();
+      const audio=document.createElement("audio");audio.autoplay=true;audio.setAttribute("playsinline","");audio.hidden=true;run.audio=audio;
+      document.body.appendChild(audio);
+      const pc=new RTCPeerConnection();run.pc=pc;
+      pc.ontrack=event=>{
+        if(run.closed)return;
+        const remote=event.streams[0]||new MediaStream([event.track]);audio.srcObject=remote;
+        // This branch only measures audio; the HTML audio element plays it.
+        output=ctx.createAnalyser();output.fftSize=256;ctx.createMediaStreamSource(remote).connect(output);
+        void audio.play().catch(error=>{
+          if(run.closed)return;
+          if(error instanceof DOMException&&error.name==="NotAllowedError"){
+            set({voicePlaybackBlocked:true,error:"برای شنیدن پاسخ، دکمهٔ فعال‌کردن پخش صدا را بزنید."});
+          }else stop(run,"پخش پاسخ صوتی ممکن نشد. دوباره تلاش کنید.",true);
+        });
+      };
+      // Hold the microphone until the server sideband is attached.
+      media.getAudioTracks().forEach(t=>{t.enabled=false;pc.addTrack(t,media)});
+      pc.onconnectionstatechange=()=>{
+        if(run.closed)return;
+        if(pc.connectionState==="connected"){
+          clearTimeout(run.recovery);run.recovery=undefined;
+          if(run.ready)state(run.outputSpeaking?"speaking":"listening");
+          ready();
+        }else if(pc.connectionState==="disconnected"){
+          state("reconnecting");
+          run.recovery??=setTimeout(()=>stop(run,"ارتباط صوتی برقرار نشد. دوباره تلاش کنید.",true),8000);
+        }else if(["failed","closed"].includes(pc.connectionState))stop(run,"ارتباط صوتی قطع شد. دوباره تلاش کنید.",true);
+      };
+      const dc=pc.createDataChannel("oai-events");run.dc=dc;
+      dc.onopen=ready;
+      dc.onclose=()=>{if(!run.closed)stop(run,"Voice data connection closed.",true)};
+      dc.onmessage=async event=>{
+        if(run.closed)return;
+        try{
+          const message=JSON.parse(event.data);
+          switch(message.type){
+            case "input_audio_buffer.speech_started":run.inputSpeaking=true;state("listening");break;
+            case "input_audio_buffer.speech_stopped":run.inputSpeaking=false;state("processing");break;
+            case "response.created":state("processing");break;
+            case "output_audio_buffer.started":run.outputSpeaking=true;state("speaking");break;
+            case "output_audio_buffer.stopped":case "output_audio_buffer.cleared":run.outputSpeaking=false;state("listening");break;
+            case "response.output_audio_transcript.done":
+              if(message.transcript)useRooH.getState().addTranscript("assistant",message.transcript);break;
+            case "response.done":{
+              if(message.response?.status==="failed")throw new Error("OpenAI could not complete the voice response.");
+              const calls=message.response?.status==="completed"?(message.response.output||[]).filter((item:{type:string})=>item.type==="function_call"):[];
+              for(const call of calls){
+                if(run.seen.has(call.call_id))continue;run.seen.add(call.call_id);state("processing");
+                let result;
+                try{result=await executeTool(call.name,JSON.parse(call.arguments||"{}"))}
+                catch(error){result={ok:false,error:error instanceof Error?error.message:"Tool failed"}}
+                if(run.closed)return;
+                const serialized=JSON.stringify(result);
+                const body={call_id:call.call_id,output:serialized.length<=5500?serialized:JSON.stringify({ok:false,error:"Tool result too large; ask for a narrower result."})};
+                // The data channel can arrive just before the sideband event.
+                let delivered=false;
+                for(let i=0;i<5&&!delivered;i++){
+                  try{await request(run,"/tool-result",body);delivered=true}
+                  catch(error){if(i===4||run.closed||(error as {status?:number}).status!==409)throw error;await new Promise(resolve=>setTimeout(resolve,100))}
+                }
+              }
+              if(!calls.length&&!run.outputSpeaking){state("listening")}
+              break;
+            }
+            case "error":if(!["response_cancel_not_active","conversation_already_has_active_response"].includes(message.error?.code))throw new Error("OpenAI voice error. Check your connection and API access.");break;
+          }
+        }catch(error){if(!run.closed)stop(run,error instanceof Error?error.message:"Voice processing failed.",true)}
+      };
+      const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+      const tokenResponse=await fetch(`${api.base}/api/voice/sessions`,{method:"POST",signal:run.abort.signal,cache:"no-store"});
+      const token=await tokenResponse.json();
+      if(!tokenResponse.ok)throw new Error(token.detail||"Voice session unavailable.");
+      run.session=token;
+      if(run.closed){void fetch(`${api.base}/api/voice/sessions/${token.id}/end`,{method:"POST",headers:{Authorization:`Bearer ${token.token}`}}).catch(()=>{});return}
+      const answer=await fetch(`${api.base}/api/voice/sessions/${token.id}/connect`,{
+        method:"POST",signal:run.abort.signal,body:offer.sdp,
+        headers:{Authorization:`Bearer ${token.token}`,"Content-Type":"application/sdp"}});
+      if(!answer.ok){const error=await answer.json().catch(()=>({}));throw new Error(error.detail||"Could not connect voice.")}
+      if(run.closed)return;
+      await pc.setRemoteDescription({type:"answer",sdp:await answer.text()});
+      if(run.closed)return;
+      ready();
+      let polling=false,failures=0;
+      run.poll=setInterval(async()=>{
+        if(polling||run.closed)return;polling=true;
+        try{const status=await request(run,"");failures=0;if(status.closed)stop(run,`Voice ended: ${status.reason.replaceAll("_"," ")}.`)}
+        catch(error){if(!run.closed&&(++failures>=3||[401,403,404].includes((error as {status?:number}).status||0)))stop(run,"ارتباط با سرویس صدا قطع شد. دوباره تلاش کنید.",true)}
+        finally{polling=false}
+      },1000);
+    }catch(error){if(!run.closed){
+      const name=error instanceof Error?error.name:"";
+      const message=name==="NotAllowedError"?"اجازهٔ دسترسی به میکروفون داده نشد. مجوز میکروفون را در تنظیمات مرورگر فعال کنید.":name==="NotFoundError"?"میکروفونی پیدا نشد. دستگاه را وصل کنید و دوباره تلاش کنید.":name==="NotReadableError"?"میکروفون در دسترس نیست؛ برنامه‌های دیگر را بررسی کنید و دوباره تلاش کنید.":error instanceof Error?error.message:"شروع مکالمه ممکن نشد. دوباره تلاش کنید.";
+      stop(run,message,true);
+    }}
+  },[request,set,state,stop]);
+  useEffect(()=>{
+    const mute=(event:Event)=>{const run=runtime.current;run?.media?.getAudioTracks().forEach(t=>{t.enabled=Boolean(run?.ready)&&!(event as CustomEvent<boolean>).detail});set({amplitude:0})};
+    const leave=()=>disconnect();
+    window.addEventListener("rooh:mute",mute);window.addEventListener("pagehide",leave);
+    return()=>{window.removeEventListener("rooh:mute",mute);window.removeEventListener("pagehide",leave);disconnect()};
+  },[disconnect,set]);
+  return{connect,disconnect,resumePlayback};
 }

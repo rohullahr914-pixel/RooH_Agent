@@ -10,19 +10,6 @@ class YouTubeResult(BaseModel):
 class YouTubeSearchResponse(BaseModel):
     items: list[YouTubeResult]
 
-class ModelResult(BaseModel):
-    uid: str
-    name: str
-    author: str
-    thumbnail: str | None = None
-    viewer_url: str | None = None
-    license: str | None = None
-    source: str = "sketchfab"
-    asset_url: str | None = None
-
-class ModelSearchResponse(BaseModel):
-    items: list[ModelResult]
-
 class KnowledgeImage(BaseModel):
     url: str
     width: int | None = None
@@ -43,4 +30,4 @@ class ToolResult(BaseModel):
     result: dict = Field(default_factory=dict)
     error: str | None = None
 
-Workspace = Literal["home", "youtube", "models", "knowledge"]
+Workspace = Literal["home", "youtube", "knowledge"]

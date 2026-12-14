@@ -29,11 +29,15 @@
     }
   },
   "include": [
-    "next-env.d.ts",
     "**/*.ts",
     "**/*.tsx",
+    ".next-build/types/**/*.ts",
+    ".next-dev/types/**/*.ts",
+    ".next-react19-dev/types/**/*.ts",
+    ".next-verify/types/**/*.ts",
     ".next/types/**/*.ts",
-    ".next-verify/types/**/*.ts"
+    "next-env.d.ts",
+    ".next-react19-build/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

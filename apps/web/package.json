@@ -5,31 +5,35 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "lint": "next lint",
-    "test": "vitest run"
+    "lint": "eslint src --ext .ts,.tsx --max-warnings=0",
+    "test": "vitest run",
+    "start": "next start --hostname 127.0.0.1"
   },
   "dependencies": {
-    "@google/genai": "^2.31.0",
     "@mediapipe/tasks-vision": "^0.10.14",
-    "@react-three/drei": "^9.122.0",
-    "@react-three/fiber": "^8.18.0",
-    "framer-motion": "^11.18.2",
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
+    "framer-motion": "^12.43.0",
+    "lightweight-charts": "^4.2.3",
     "lucide-react": "^0.511.0",
-    "next": "^14.2.29",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "next": "^15.5.29",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "three": "^0.176.0",
+    "v0": "^3.0.13",
     "zustand": "^4.5.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.21",
-    "@types/react": "^18.3.22",
-    "@types/react-dom": "^18.3.7",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
     "@types/three": "^0.176.0",
     "autoprefixer": "^10.4.21",
+    "eslint": "^8.57.1",
+    "eslint-config-next": "^15.5.29",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.8.3",
-    "vitest": "^3.1.4"
+    "vitest": "^4.1.12"
   }
 }

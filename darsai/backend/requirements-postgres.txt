@@ -1,0 +1,2 @@
+-r requirements-rag.txt
+psycopg[binary,pool]==3.2.9

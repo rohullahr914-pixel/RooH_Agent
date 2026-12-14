@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>واژهٔ کوانتومی</title>
+<style>
+:root{color-scheme:dark;font-family:Tahoma,system-ui,sans-serif;background:#10151d;color:#eaf2f2}
+body{max-width:920px;margin:0 auto;padding:clamp(20px,5vw,56px);line-height:1.75}
+h1{font-size:clamp(32px,6vw,60px);margin:0;color:#b5ffe9}
+p{color:#b7c9d3} button,select{font:inherit;padding:8px 14px;border:1px solid #456674;border-radius:8px}
+button{background:#b5ffe9;color:#102222;cursor:pointer}select{background:#1a2733;color:inherit}
+section{background:#17222d;border:1px solid #304350;border-radius:16px;padding:clamp(14px,4vw,30px);margin:22px 0}
+.controls{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+#sentence{font-size:clamp(22px,4vw,36px);font-weight:bold;color:#fff;min-height:2em}
+#sentence strong{color:#b5ffe9} #chart{display:grid;gap:14px}
+.word{border-top:1px solid #304350;padding-top:8px}.series{display:grid;grid-template-columns:7.5rem 1fr 4.6rem;align-items:center;gap:8px;font-size:.85rem}
+meter{width:100%;height:16px;direction:ltr;accent-color:#7ee7cd} .number{direction:ltr;text-align:left}
+pre{direction:ltr;text-align:left;overflow:auto;background:#10151d;border-radius:8px;padding:12px}
+summary{cursor:pointer} output{display:block}
+</style>
+<main>
+<h1>واژهٔ کوانتومی</h1>
+<p>مدل از یک مجموعهٔ کوچک از جمله‌های فارسی احتمال پایان جمله را یاد می‌گیرد. مدار دوکیوبیتی هر خروجی دودویی را به یکی از چهار واژه تبدیل می‌کند.</p>
+<section aria-label="نمونه‌گیری">
+<div class="controls">
+<label>آغاز جمله <select id="context"></select></label>
+<label>منبع نمونه <select id="source"><option value="local">شبیه‌ساز Qiskit</option></select></label>
+<button id="sample" type="button">نمونه‌گیری از نتایج</button>
+</div>
+<output id="sentence" aria-live="polite"></output>
+<p>هر کلیک یک واژه را از اندازه‌گیری‌های ثبت‌شده انتخاب می‌کند.</p>
+</section>
+<section aria-labelledby="chart-title">
+<h2 id="chart-title">احتمال واژهٔ بعدی</h2>
+<div id="chart"></div>
+<p id="distance"></p>
+<p id="metadata"></p>
+<details><summary>نمایش مدار Qiskit</summary><pre id="circuit"></pre></details>
+</section>
+</main>
+<script>
+const report = REPORT_DATA;
+const context = document.getElementById('context');
+const source = document.getElementById('source');
+const sentence = document.getElementById('sentence');
+const chart = document.getElementById('chart');
+const percent = number => (100 * number).toFixed(1) + '%';
+const sum = counts => counts.reduce((total, count) => total + count, 0);
+report.rows.forEach((row, index) => context.add(new Option(row.context, index)));
+if (report.backend) source.add(new Option('پردازندهٔ IBM', 'hardware'));
+const series = [ ['target', 'مدل آموخته'], ['local', 'شبیه‌ساز'], ['hardware', 'پردازندهٔ IBM'] ];
+function render() {
+  const row = report.rows[context.value];
+  sentence.textContent = row.context + ' …';
+  chart.replaceChildren();
+  const normalized = Object.fromEntries(series.filter(([key]) => row[key]).map(([key]) =>
+    [key, row[key].map(value => value / sum(row[key]))]));
+  report.words.forEach((word, index) => {
+    const group = document.createElement('div');
+    group.className = 'word';
+    const title = document.createElement('strong');
+    title.textContent = word + ' · ' + index.toString(2).padStart(2, '0');
+    group.append(title);
+    for (const [key, label] of series) {
+      if (!normalized[key]) continue;
+      const line = document.createElement('div');
+      line.className = 'series';
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      const bar = document.createElement('meter');
+      bar.min = 0;
+      bar.max = 1;
+      bar.value = normalized[key][index];
+      bar.setAttribute('aria-label', word + '، ' + label);
+      const number = document.createElement('span');
+      number.className = 'number';
+      number.textContent = percent(bar.value);
+      line.append(caption, bar, number);
+      group.append(line);
+    }
+    chart.append(group);
+  });
+  const gaps = series.slice(1).filter(([key]) => normalized[key]).map(([key, label]) => {
+    const distance = normalized[key].reduce((total, probability, index) =>
+      total + Math.abs(probability - row.target[index]), 0) / 2;
+    return label + ' ' + percent(distance);
+  });
+  document.getElementById('distance').textContent =
+    'فاصلهٔ تغییر کل از توزیع آموخته‌شده · ' + gaps.join(' · ');
+  document.getElementById('metadata').textContent =
+    'تعداد اندازه‌گیری هر مدار ' + sum(row.local) +
+    (report.backend ? ' · پردازنده ' + report.backend + ' · شناسهٔ اجرا ' + report.job : '');
+  document.getElementById('circuit').textContent = row.circuit;
+}
+document.getElementById('sample').addEventListener('click', () => {
+  const row = report.rows[context.value];
+  const counts = row[source.value];
+  let draw = Math.floor(Math.random() * sum(counts));
+  const index = counts.findIndex(count => (draw -= count) < 0);
+  const word = document.createElement('strong');
+  word.textContent = report.words[index];
+  sentence.replaceChildren(row.context + ' ', word, ' است.');
+});
+context.addEventListener('change', render);
+render();
+</script>

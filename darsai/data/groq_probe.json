@@ -1,0 +1,9 @@
+{
+  "test": "synthetic_Groq_smoke_only",
+  "textbook_accuracy_evaluated": false,
+  "models_http_status": 200,
+  "configured_model": "openai/gpt-oss-20b",
+  "configured_model_available": true,
+  "validated_sections": 1,
+  "passed": true
+}

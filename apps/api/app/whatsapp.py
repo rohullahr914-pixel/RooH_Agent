@@ -15,6 +15,12 @@ def loopback(host):
     try:return ipaddress.ip_address(host or '').is_loopback
     except ValueError:return False
 
+def local_origin(origin):
+    try:
+        parsed=urlparse(origin)
+        return parsed.scheme in ('http','https') and loopback(parsed.hostname) and parsed.username is None and parsed.password is None
+    except (TypeError,ValueError):return False
+
 def local_cookie_valid(value,secret):
     try:
         if len(value)>256:return False
@@ -28,8 +34,7 @@ def require_local_browser(request):
     origin=request.headers.get('origin','')
     if (not request.client or not loopback(request.client.host)
         or not loopback(request.url.hostname)
-        or origin not in get_settings().origins
-        or not loopback(urlparse(origin).hostname)):
+        or not local_origin(origin)):
         raise HTTPException(403,'Automatic WhatsApp access is available only from ROOH on this computer.')
 
 @router.post('/local-session')
@@ -56,7 +61,7 @@ async def owner(request:Request):
         if not local_cookie_valid(request.cookies.get(LOCAL_COOKIE,''),expected):
             raise HTTPException(401,'Open WhatsApp again to restore the local connection.')
         require_local_browser(request)
-    if request.headers.get('origin') and request.headers['origin'] not in s.origins:raise HTTPException(403,'Origin denied')
+    if request.headers.get('origin') and not local_origin(request.headers['origin']):raise HTTPException(403,'Origin denied')
     key=hashlib.sha256(expected.encode()).hexdigest();now=time.time();start,count=limits.get(key,(now,0))
     if now-start>60:start,count=now,0
     if count>=180:raise HTTPException(429,'Too many requests')
@@ -195,3 +200,15 @@ async def remove_contact(id:str,user=Depends(owner)):
         con.execute('DELETE FROM contacts WHERE id=?',(id,))
         con.execute("UPDATE drafts SET state='CANCELLED',token='' WHERE phone=? AND state IN ('DRAFT_PREPARED','AWAITING_CONFIRMATION')",(r['phone'],))
     return {'removed':True}
+
+@router.get('/directory')
+async def directory(user=Depends(owner)):return await bridge('contacts')
+
+@router.get('/chats')
+async def chats(user=Depends(owner)):return await bridge('chats')
+
+@router.get('/messages')
+async def messages(chat:str,user=Depends(owner)):
+    import re
+    if not re.fullmatch(r'\d+@c\.us',chat):raise HTTPException(400,'Invalid chat')
+    return await bridge('messages?chat='+chat)

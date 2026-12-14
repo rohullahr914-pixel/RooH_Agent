@@ -1,0 +1,4 @@
+-r requirements.txt
+PyMuPDF==1.26.6
+sentence-transformers==5.1.2
+beautifulsoup4==4.14.2

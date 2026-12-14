@@ -1,0 +1,12 @@
+apps/api/app/vision.py
+apps/api/tests/test_vision.py
+apps/web/src/components/vision-panel.tsx
+apps/web/src/components/model-library.tsx
+apps/web/src/lib/vision.ts
+apps/web/src/lib/asset-registry.ts
+apps/web/src/lib/asset-registry.test.ts
+apps/web/src/lib/multi-source-models.ts
+apps/web/src/lib/downloaded-models.json
+apps/web/src/lib/downloaded-models.test.ts
+scripts/download-models.py
+VISION.md

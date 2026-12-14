@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AdaptiveAudioBuffer, AdaptiveVoiceActivityGate, applyMicrophoneMute, backoffMs, pcmRms, schedulePCMChunk, stateTransition, VoiceActivityGate, websocketHighWaterMark } from "./voice-runtime";
+import { AdaptiveAudioBuffer, AdaptiveVoiceActivityGate, OutgoingAudioQueue, applyMicrophoneMute, backoffMs, pcmRms, schedulePCMChunk, stateTransition, VoiceActivityGate, websocketHighWaterMark } from "./voice-runtime";
 
 describe("voice runtime guardrails", () => {
   it("keeps interruption transitions deterministic", () => {
@@ -10,10 +10,10 @@ describe("voice runtime guardrails", () => {
   });
 
   it("uses bounded exponential backoff with jitter", () => {
-    expect(backoffMs(0)).toBeGreaterThanOrEqual(900);
-    expect(backoffMs(0)).toBeLessThanOrEqual(1800);
-    expect(backoffMs(3)).toBeGreaterThanOrEqual(6000);
-    expect(backoffMs(3)).toBeLessThanOrEqual(12000);
+    expect(backoffMs(0)).toBeGreaterThanOrEqual(500);
+    expect(backoffMs(0)).toBeLessThanOrEqual(900);
+    expect(backoffMs(3)).toBeGreaterThanOrEqual(4800);
+    expect(backoffMs(3)).toBeLessThanOrEqual(5400);
   });
 
   it("suppresses silence while retaining periodic keep-alive audio", () => {
@@ -37,14 +37,14 @@ describe("voice runtime guardrails", () => {
     for (let frame = 0; frame < 20; frame += 1) {
       expect(gate.next(0.009).speechStarted).toBe(false);
     }
-    for (let frame = 0; frame < 5; frame += 1) {
+    for (let frame = 0; frame < 2; frame += 1) {
       expect(gate.next(0.03).speechStarted).toBe(false);
     }
     expect(gate.next(0.03).speechStarted).toBe(true);
   });
 
   it("keeps enough playback lead for a jittery VPN route", () => {
-    expect(new AdaptiveAudioBuffer().lead()).toBeCloseTo(0.32);
+    expect(new AdaptiveAudioBuffer().lead()).toBeCloseTo(0.55);
   });
 
   it("measures input energy and lowers buffering on weak networks", () => {
@@ -54,15 +54,20 @@ describe("voice runtime guardrails", () => {
 
   it("buffers the first PCM chunk and schedules following chunks without gaps", () => {
     const first = schedulePCMChunk(10, 0, 0.2);
-    expect(first.startAt).toBeCloseTo(10.32);
+    expect(first.startAt).toBeCloseTo(10.55);
     const second = schedulePCMChunk(10.05, first.queuedUntil, 0.2);
     expect(second.startAt).toBeCloseTo(first.queuedUntil);
-    expect(second.queuedUntil).toBeCloseTo(10.72);
+    expect(second.queuedUntil).toBeCloseTo(10.95);
+  });
+
+  it("re-buffers when the remaining scheduling window is too small", () => {
+    const next = schedulePCMChunk(10, 10.02, 0.1, 0.55, 0.04);
+    expect(next.startAt).toBeCloseTo(10.55);
   });
 
   it("rebuilds playback lead after an underrun", () => {
     const next = schedulePCMChunk(20, 19.5, 0.1);
-    expect(next.startAt).toBeCloseTo(20.32);
+    expect(next.startAt).toBeCloseTo(20.55);
   });
 });
 
@@ -84,5 +89,30 @@ describe("voice recovery and microphone privacy", () => {
     expect(replacement.enabled).toBe(false);
     applyMicrophoneMute({getAudioTracks:()=>[replacement as MediaStreamTrack]}, false);
     expect(replacement.enabled).toBe(true);
+  });
+});
+
+describe("outgoing audio under network congestion", () => {
+  it("drains audio in order and keeps the turn boundary behind the queued frames", () => {
+    const queue = new OutgoingAudioQueue();
+    const sent: string[] = [];
+    expect(queue.enqueue(["a", "b"], 0)).toBe(true);
+    queue.end(1);
+    expect(queue.flush(200, 100, packet => sent.push(packet), 2)).toBe(0);
+    expect(queue.enqueue(["c"], 3)).toBe(true);
+    queue.flush(0, 100, packet => sent.push(packet), 4, 2);
+    queue.flush(0, 100, packet => sent.push(packet), 5, 2);
+    expect(sent).toEqual(["a", "b", JSON.stringify({type:"input_audio_buffer.commit"}), "c"]);
+    expect(queue.pending).toBe(false);
+  });
+
+  it("reports overflow and a stalled upload instead of silently dropping speech", () => {
+    const queue = new OutgoingAudioQueue(2, 100);
+    expect(queue.enqueue(["a", "b"], 0)).toBe(true);
+    expect(queue.enqueue(["c"], 1)).toBe(false);
+    expect(queue.length).toBe(2);
+    expect(queue.expired(101)).toBe(true);
+    queue.reset();
+    expect(queue.pending).toBe(false);
   });
 });

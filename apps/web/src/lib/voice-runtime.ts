@@ -21,9 +21,9 @@ export function applyMicrophoneMute(media: Pick<MediaStream, "getAudioTracks">, 
 }
 
 export function backoffMs(attempt: number): number {
-  const base = Math.min(12000, 1000 * 2 ** attempt);
+  const base = Math.min(8000, 600 * 2 ** attempt);
   const jitter = Math.min(base * 0.5, 600);
-  return Math.max(900, Math.round(base + Math.random() * jitter));
+  return Math.max(500, Math.round(base + Math.random() * jitter));
 }
 
 export type VoiceActivityDecision = {
@@ -96,9 +96,51 @@ export function pcmRms(input: Float32Array): number {
 }
 
 export function websocketHighWaterMark(effectiveType?: string): number {
-  if (effectiveType === "slow-2g" || effectiveType === "2g") return 320_000;
-  if (effectiveType === "3g") return 640_000;
+  if (effectiveType === "slow-2g" || effectiveType === "2g") return 180_000;
+  if (effectiveType === "3g") return 360_000;
   return 1_000_000;
+}
+
+/** Ordered microphone frames; a turn boundary cannot overtake buffered audio. */
+export class OutgoingAudioQueue {
+  private packets: string[] = [];
+  private queuedSince?: number;
+
+  constructor(private readonly maxPackets = 80, private readonly maxWaitMs = 5000) {}
+
+  get length() { return this.packets.length; }
+  get pending() { return this.packets.length > 0; }
+
+  enqueue(packets: string[], now: number): boolean {
+    if (this.packets.length + packets.length > this.maxPackets) return false;
+    if (!this.packets.length && packets.length) this.queuedSince = now;
+    this.packets.push(...packets);
+    return true;
+  }
+
+  end(now: number) {
+    if (!this.packets.length) this.queuedSince = now;
+    this.packets.push(JSON.stringify({type:"input_audio_buffer.commit"}));
+  }
+
+  expired(now: number): boolean {
+    return this.queuedSince !== undefined && now - this.queuedSince > this.maxWaitMs;
+  }
+
+  flush(bufferedAmount: number, highWaterMark: number, send: (packet: string) => void, now: number, batchSize = 6): number {
+    if (bufferedAmount > highWaterMark) return 0;
+    let sent = 0;
+    while (sent < batchSize && this.packets.length) {
+      send(this.packets.shift()!);
+      sent++;
+    }
+    if (!this.packets.length) {
+      this.queuedSince = undefined;
+    } else if (sent) this.queuedSince = now;
+    return sent;
+  }
+
+  reset() { this.packets = []; this.queuedSince = undefined; }
 }
 
 /**
@@ -110,9 +152,14 @@ export function schedulePCMChunk(
   currentTime: number,
   queuedUntil: number,
   duration: number,
-  startupLead = 0.32,
+  startupLead = 0.55,
+  schedulingMargin = 0.04,
 ): { startAt: number; queuedUntil: number } {
-  const startAt = queuedUntil > currentTime ? queuedUntil : currentTime + startupLead;
+  // Scheduling a source only a few milliseconds before the queued audio ends
+  // is effectively an underrun on busy browsers. Rebuffer in that case rather
+  // than repeatedly producing tiny, audible gaps between PCM chunks.
+  const hasSafeLead = queuedUntil > currentTime + schedulingMargin;
+  const startAt = hasSafeLead ? queuedUntil : currentTime + startupLead;
   return { startAt, queuedUntil: startAt + duration };
 }
 
@@ -122,7 +169,7 @@ export class AdaptiveAudioBuffer {
   private lastDuration = 0;
   private jitter = 0;
 
-  constructor(private readonly minimum = 0.32, private readonly maximum = 0.9) {}
+  constructor(private readonly minimum = 0.55, private readonly maximum = 1.5) {}
 
   observe(arrivalTime: number, chunkDuration: number): number {
     if (this.lastArrival !== undefined) {
@@ -135,7 +182,7 @@ export class AdaptiveAudioBuffer {
   }
 
   lead(): number {
-    return Math.min(this.maximum, Math.max(this.minimum, 0.24 + this.jitter * 3));
+    return Math.min(this.maximum, Math.max(this.minimum, 0.4 + this.jitter * 4));
   }
 
   reset() {
@@ -152,7 +199,7 @@ export class AdaptiveVoiceActivityGate {
   private activeFrames = 0;
   private quietFrames = 0;
 
-  constructor(private readonly startFrames = 6, private readonly hangoverFrames = 16) {}
+  constructor(private readonly startFrames = 3, private readonly hangoverFrames = 10) {}
 
   get isSpeaking() {
     return this.speaking;

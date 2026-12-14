@@ -93,6 +93,8 @@ def test_automatic_local_session_is_private_and_origin_bound(tmp_path,monkeypatc
             assert (await c.post('/api/whatsapp/local-session',headers={'Origin':'http://localhost:3000'})).status_code==403
             r=await c.post('/api/whatsapp/local-session',headers=origin)
             assert r.status_code==200 and r.json()=={'ready':True}
+            alternate={**origin,'Origin':'http://127.0.0.1:3001'}
+            assert (await c.post('/api/whatsapp/local-session',headers=alternate)).status_code==200
             assert 'private-owner-token' not in r.text
             cookie=r.headers['set-cookie']
             assert 'HttpOnly' in cookie and 'SameSite=strict' in cookie and 'Path=/api/whatsapp' in cookie

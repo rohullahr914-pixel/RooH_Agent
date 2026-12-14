@@ -1,0 +1,10 @@
+**/.env
+**/sdk
+**/__pycache__
+**/build
+**/.dart_tool
+**/*.sqlite3*
+mobile
+data/books
+data/extracted
+data/catalogue.html

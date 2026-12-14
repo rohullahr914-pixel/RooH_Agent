@@ -1,0 +1,5 @@
+storePassword=REPLACE_WITH_PRIVATE_PASSWORD
+keyPassword=REPLACE_WITH_PRIVATE_PASSWORD
+keyAlias=darsai
+# Use your own absolute path outside the source folder. Back it up privately.
+storeFile=C:/Users/YOUR_USER/.darsai-keys/darsai-release.jks

@@ -1,4 +1,6 @@
 import {spawn,spawnSync} from "node:child_process";
+import {parseEnv} from "node:util";
+import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 const require=createRequire(import.meta.url);
 try { require.resolve("whatsapp-web.js"); require.resolve("express"); require.resolve("qrcode"); }
@@ -6,13 +8,15 @@ catch { console.error("WhatsApp dependencies missing. Run npm install at the rep
 const pythonCheck=spawnSync("python",["-c","import uvicorn, fastapi, httpx, pydantic_settings"],{stdio:"ignore"});
 if(pythonCheck.status!==0){console.error("Python API dependencies missing. Run python -m pip install -r apps/api/requirements.txt");process.exit(1)}
 
-// Uvicorn's Windows reloader signals its process group. Isolate each
-// service so an API reload cannot shut down Next or the WhatsApp bridge.
-const serviceOptions={windowsHide:true,detached:process.platform==="win32"};
-const bridgeChild=spawn(process.execPath,["--env-file=../../.env","server.mjs"],{...serviceOptions,cwd:new URL("../apps/whatsapp-bridge/",import.meta.url),stdio:["ignore","inherit","inherit","ipc"]});
+// Keep every service attached to the terminal that launched `npm run dev`.
+// `detached` creates the separate Node/Python console windows seen on Windows.
+const serviceOptions={windowsHide:true,detached:false};
+const bridgeChild=spawn(process.execPath,["--env-file=../../.env","server.mjs","--prewarm"],{...serviceOptions,cwd:new URL("../apps/whatsapp-bridge/",import.meta.url),stdio:["ignore","inherit","inherit","ipc"]});
+const rootEnv=parseEnv(readFileSync(new URL("../.env",import.meta.url),"utf8"));
+const webEnv={...process.env,...rootEnv};
 const children=[
   bridgeChild,
-  spawn(process.execPath,[require.resolve("next/dist/bin/next"),"dev"],{...serviceOptions,cwd:new URL("../apps/web/",import.meta.url),stdio:"inherit"}),
+  spawn(process.execPath,[require.resolve("next/dist/bin/next"),"dev"],{...serviceOptions,cwd:new URL("../apps/web/",import.meta.url),env:webEnv,stdio:"inherit"}),
   spawn("python",["-m","uvicorn","app.main:app","--reload","--reload-dir","apps/api","--port","8000","--app-dir","apps/api"],{...serviceOptions,stdio:"inherit"}),
 ];
 

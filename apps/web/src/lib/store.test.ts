@@ -19,3 +19,11 @@ describe("floating panel layout",()=>{
     expect(p.y+p.height).toBeLessThanOrEqual(96);
   });
 });
+
+
+it("clears the selected video when its panel closes",()=>{
+  const store=useRooH.getState();store.clear();
+  const id=store.openPanel("youtube","Media");store.set({videoId:"verified-id"});
+  store.closePanel(id);
+  expect(useRooH.getState().videoId).toBeUndefined();
+});

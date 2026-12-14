@@ -15,18 +15,8 @@ STALE_CACHE_TTL = 86400.0
 RETRY_DELAYS = (0.25, 0.6)
 _youtube_cache: dict[str, tuple[float, YouTubeSearchResponse]] = {}
 _youtube_cache_lock = asyncio.Lock()
-_model_cache: dict[str, tuple[float, ModelSearchResponse]] = {}
 _profile_cache: dict[str, tuple[float, KnowledgeProfile]] = {}
 _integration_cache_lock = asyncio.Lock()
-
-_FALLBACK_MODELS = [
-    {"uid": "damaged-helmet", "name": "Damaged Helmet", "author": "Khronos glTF Sample Assets / Leonardo Carrion", "license": "CC BY 4.0", "asset_url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb", "keywords": {"helmet", "astronaut", "space", "engineering", "کلاه", "فضا"}},
-    {"uid": "car-concept", "name": "Concept Car", "author": "Khronos glTF Sample Assets / Unity Fan", "license": "CC BY 4.0", "asset_url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CarConcept/glTF-Binary/CarConcept.glb", "keywords": {"car", "vehicle", "automobile", "concept", "موتر", "ماشین", "خودرو", "اتومبیل"}},
-    {"uid": "cesium-milk-truck", "name": "Cesium Milk Truck", "author": "Khronos glTF Sample Assets / Cesium", "license": "CC BY 3.0", "asset_url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMilkTruck/glTF-Binary/CesiumMilkTruck.glb", "keywords": {"truck", "milk", "کامیون", "باربری"}},
-    {"uid": "avocado", "name": "Avocado", "author": "Khronos glTF Sample Assets", "license": "CC0", "asset_url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Avocado/glTF-Binary/Avocado.glb", "keywords": {"avocado", "fruit", "food", "آووکادو", "میوه"}},
-    {"uid": "duck", "name": "Duck", "author": "Khronos glTF Sample Assets / Sony", "license": "SCEA Shared Source", "asset_url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Duck/glTF-Binary/Duck.glb", "keywords": {"duck", "bird", "animal", "اردک", "پرنده"}},
-]
-
 
 async def _get_with_retry(client: httpx.AsyncClient, url: str, *, params: dict | None = None) -> httpx.Response:
     for attempt in range(len(RETRY_DELAYS) + 1):
@@ -42,18 +32,6 @@ async def _get_with_retry(client: httpx.AsyncClient, url: str, *, params: dict |
         await asyncio.sleep(RETRY_DELAYS[attempt])
     raise RuntimeError("Unreachable retry state")
 
-
-def _fallback_models(query: str) -> ModelSearchResponse:
-    words = set(re.findall(r"[\w\u0600-\u06ff]+", query.casefold()))
-    matches = [model for model in _FALLBACK_MODELS if words & model["keywords"]]
-    return ModelSearchResponse(items=[
-        ModelResult(
-            uid=model["uid"], name=model["name"], author=model["author"],
-            viewer_url=None, license=model["license"], source="khronos",
-            asset_url=model["asset_url"],
-        )
-        for model in matches
-    ])
 
 async def search_youtube(query: str, settings: Settings) -> YouTubeSearchResponse:
     if not settings.youtube_api_key:
@@ -125,61 +103,6 @@ async def search_youtube(query: str, settings: Settings) -> YouTubeSearchRespons
             oldest = min(_youtube_cache, key=lambda key: _youtube_cache[key][0])
             _youtube_cache.pop(oldest, None)
     return response
-
-async def search_models(query: str, settings: Settings) -> ModelSearchResponse:
-    query = " ".join(query.split())
-    if not query:
-        raise HTTPException(422, "Search query cannot be blank.")
-    cache_key = query.casefold()
-    now = time.monotonic()
-    async with _integration_cache_lock:
-        cached = _model_cache.get(cache_key)
-        if cached and now - cached[0] < INTEGRATION_CACHE_TTL:
-            return cached[1]
-
-    if settings.sketchfab_api_token:
-        try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, headers={"Authorization": f"Token {settings.sketchfab_api_token}"}) as client:
-                response = await _get_with_retry(client, "https://api.sketchfab.com/v3/search", params={
-                    "type": "models", "q": query, "count": 8, "sort_by": "-likeCount",
-                })
-            if response.status_code in (401, 403):
-                raise HTTPException(503, "Sketchfab credentials were rejected; returning matching registry models where available.")
-            if response.status_code == 202:
-                raise HTTPException(503, "Sketchfab search remained pending after retries.")
-            if response.status_code >= 400:
-                raise HTTPException(502, f"Sketchfab search failed with HTTP {response.status_code}.")
-            if not response.content or "json" not in response.headers.get("content-type", "").lower():
-                raise HTTPException(502, "Sketchfab returned an empty or non-JSON response.")
-            items = []
-            for item in response.json().get("results", []):
-                images = item.get("thumbnails", {}).get("images", [])
-                thumbnail = images[-1].get("url") if images else None
-                license_data = item.get("license") or {}
-                items.append(ModelResult(
-                    uid=item["uid"], name=item["name"],
-                    author=(item.get("user") or {}).get("displayName", "Unknown"),
-                    thumbnail=thumbnail,
-                    viewer_url=f"https://sketchfab.com/models/{item['uid']}/embed",
-                    license=license_data.get("label"), source="sketchfab",
-                ))
-            result = ModelSearchResponse(items=items)
-            async with _integration_cache_lock:
-                _model_cache[cache_key] = (time.monotonic(), result)
-            return result
-        except HTTPException:
-            pass
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            pass
-
-    async with _integration_cache_lock:
-        cached = _model_cache.get(cache_key)
-    if cached and time.monotonic() - cached[0] < STALE_CACHE_TTL:
-        return cached[1]
-    fallback = _fallback_models(query)
-    async with _integration_cache_lock:
-        _model_cache[cache_key] = (time.monotonic(), fallback)
-    return fallback
 
 def _plain_wikimedia_excerpt(value: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", "", value)).split())
@@ -280,4 +203,7 @@ async def knowledge_profile(query: str, language: str = "en", settings: Settings
         raise HTTPException(404, "No matching Wikipedia article was found.")
     async with _integration_cache_lock:
         _profile_cache[cache_key] = (time.monotonic(), profile)
+        if len(_profile_cache) > 256:
+            oldest = min(_profile_cache, key=lambda key: _profile_cache[key][0])
+            _profile_cache.pop(oldest, None)
     return profile

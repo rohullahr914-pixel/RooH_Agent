@@ -12,9 +12,25 @@
     "build": "npm run build -w @rooh/web",
     "lint": "npm run lint -w @rooh/web",
     "test": "npm run test -w @rooh/web",
-    "dev:whatsapp": "npm run dev -w @rooh/whatsapp-bridge"
+    "dev:whatsapp": "npm run dev -w @rooh/whatsapp-bridge",
+    "typecheck": "tsc --noEmit -p apps/web/tsconfig.json",
+    "test:api": "python -m pytest -q",
+    "test:bridge": "python scripts/test-whatsapp-bridge.py",
+    "test:web:smoke": "node scripts/test-web.mjs"
+  },
+  "overrides": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "concurrently": "^10.0.6"
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "vite": "7.3.7"
   }
 }

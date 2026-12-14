@@ -4,7 +4,7 @@ let audioRequest:Promise<MediaStream>|undefined,videoRequest:Promise<MediaStream
 export function requestAudioMedia(){
   if(audioMedia?.active)return Promise.resolve(audioMedia);
   if(!navigator.mediaDevices?.getUserMedia)return Promise.reject(new Error("Microphone capture is unavailable in this browser."));
-  // Echo cancellation keeps Gemini's speaker output from being re-captured by
+  // Echo cancellation keeps OpenAI's speaker output from being re-captured by
   // the mic and mistaken for a user interruption. Disable extra processing
   // that can pump the input level while the assistant is speaking.
   audioRequest??=navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:false,channelCount:1},video:false}).then(media=>audioMedia=media).finally(()=>{audioRequest=undefined});
