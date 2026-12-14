@@ -6,7 +6,13 @@ import {useRooH} from "./store";
 const text=(v:unknown,name:string)=>{if(typeof v!=="string"||!v.trim())throw new Error(`${name} is required`);return v.trim()};
 const number=(v:unknown,fallback:number)=>typeof v==="number"&&Number.isFinite(v)?v:fallback;
 
-export async function executeTool(name:string,args:Record<string,unknown>){
+export async function executeTool(name:string,args:Record<string,unknown>):Promise<unknown>{
+  const id=crypto.randomUUID();
+  if(typeof window!=="undefined")window.dispatchEvent(new CustomEvent("rooh:execution",{detail:{id,status:"executing"}}));
+  try{const result=await runTool(name,args);if(typeof window!=="undefined")window.dispatchEvent(new CustomEvent("rooh:execution",{detail:{id,status:"completed"}}));return result}
+  catch(error){if(typeof window!=="undefined")window.dispatchEvent(new CustomEvent("rooh:execution",{detail:{id,status:"error"}}));throw error}
+}
+async function runTool(name:string,args:Record<string,unknown>):Promise<unknown>{
   if(typeof window!=="undefined")window.dispatchEvent(new CustomEvent("rooh:tool-action",{detail:{name}}));
   if(name==="confirm_whatsapp_message")return await waVoiceApproval(text(args.approval,"approval"))||{confirmed:false,message:"Enable voice confirmation on the panel, then say the exact approval phrase."};
   if(["connect_whatsapp","get_whatsapp_status","prepare_whatsapp_message","cancel_whatsapp_message"].includes(name))return waTool(name,args);

@@ -94,13 +94,17 @@ const vertexShader = /* glsl */ `
       vOpacity = smoothstep(-0.1, 0.23, facing) * (0.68 + 0.28 * aSeed);
     }
 
+    float assembly = 1.0 - uReveal;
+    point.x += sin(aSeed * 127.0) * assembly * 2.4;
+    point.z += cos(aSeed * 93.0) * assembly * 1.8;
+    point.y -= assembly * (1.5 + aSeed * 2.0);
     vec4 viewPosition = modelViewMatrix * vec4(point, 1.0);
     gl_Position = projectionMatrix * viewPosition;
     float perspective = 8.6 / max(1.0, -viewPosition.z);
     gl_PointSize = clamp(uPointScale * perspective * (0.76 + 0.56 * aSeed + 0.28 * aTrail), 1.5, 8.0);
     vPulse = (0.5 + 0.5 * pulse) * (0.22 + uActivity * 0.65) + flicker * 0.09;
     vSeed = aSeed;
-    vOpacity *= uReveal;
+    vOpacity *= uReveal * (0.88 + 0.12 * sin(position.y * 180.0 - uTime * 2.0));
   }
 `;
 

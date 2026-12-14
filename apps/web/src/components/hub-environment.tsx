@@ -329,9 +329,9 @@ function PortalGate({gate}:{gate:GateDefinition}){
 
 export function HubEnvironment({profile,reduced}:{profile:Profile;reduced:boolean}){
   return <group>
-    <color attach="background" args={["#1c3441"]}/><fog attach="fog" args={["#1c3441",28,62]}/>
-    <mesh position={[0,.82,0]}><cylinderGeometry args={[17.35,17.35,8.1,96,1,true]}/><meshStandardMaterial color="#273f4b" metalness={.18} roughness={.76} side={THREE.BackSide}/></mesh>
-    <mesh position={[0,4.93,0]} rotation={[Math.PI/2,0,0]}><circleGeometry args={[17.25,96]}/><meshStandardMaterial color="#304a54" metalness={.32} roughness={.64} side={THREE.DoubleSide}/></mesh>
+    <color attach="background" args={["#05080d"]}/><fog attach="fog" args={["#05080d",28,62]}/>
+    <mesh position={[0,.82,0]}><cylinderGeometry args={[17.35,17.35,8.1,96,1,true]}/><meshStandardMaterial color="#111923" metalness={.18} roughness={.76} side={THREE.BackSide}/></mesh>
+    <mesh position={[0,4.93,0]} rotation={[Math.PI/2,0,0]}><circleGeometry args={[17.25,96]}/><meshStandardMaterial color="#151e29" metalness={.32} roughness={.64} side={THREE.DoubleSide}/></mesh>
     <ambientLight color="#d8e8e9" intensity={.5}/><hemisphereLight args={["#b6d5dc","#17232b",.7]}/>
     <directionalLight position={[5,9,4]} color="#d6e6e5" intensity={1.2} castShadow={profile==="high"} shadow-mapSize={[1024,1024]} shadow-camera-left={-12} shadow-camera-right={12} shadow-camera-top={12} shadow-camera-bottom={-12}/>
     <pointLight position={[-5,3,4]} color="#91c5c9" intensity={1} distance={13}/><pointLight position={[5,4,-3]} color="#d0ac78" intensity={.72} distance={13}/>

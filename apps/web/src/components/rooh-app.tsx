@@ -1,7 +1,7 @@
 "use client";
 import Image from "next/image";
 import dynamic from "next/dynamic";
-import { AlertTriangle, ChevronRight, X } from "lucide-react";
+import { ArrowLeft, Camera, ChevronRight, Hand, LayoutGrid, Maximize, Mic, MessageSquare, Settings, X, AlertTriangle } from "lucide-react";
 import { useEffect, useState, useRef } from "react";
 import { useRooH } from "@/lib/store";
 import { SpatialPanel } from "./spatial-panel";
@@ -10,6 +10,7 @@ import { GestureControl } from "./gesture-control";
 import { WhatsAppPanel } from "./whatsapp-panel";
 import { WebsiteBuilder } from "./website-builder";
 import { VoiceControls } from "./voice-controls";
+import { LaboratoryConsole, type EnvironmentMode } from "./laboratory-console";
 import { executeTool } from "@/lib/tool-executor";
 import { setBrowserFullscreen } from "@/lib/browser-controls";
 import { requestAudioMedia, requestVideoMedia, releaseAudioMedia, releaseVideoMedia } from "@/lib/media-session";
@@ -35,8 +36,13 @@ const voiceLabels = {
 export function RooHApp() {
   const entryTimer=useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(()=>()=>{clearTimeout(entryTimer.current);releaseAudioMedia();releaseVideoMedia()},[]);
+  const [mode, setMode] = useState<EnvironmentMode>("laboratory");
+  const [consoleOpen, setConsoleOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  useEffect(()=>{try{const saved=localStorage.getItem("rooh:environment");if(saved==="minimal"||saved==="command"||saved==="laboratory")setMode(saved)}catch{}},[]);
+  function changeMode(next:EnvironmentMode){setMode(next);try{localStorage.setItem("rooh:environment",next)}catch{}}
   const [fullscreen, setFullscreen] = useState(false);
-  const [fullscreenPending, setFullscreenPending] = useState(false);
+  const [, setFullscreenPending] = useState(false);
   useEffect(() => {
     const changed = () => {setFullscreen(Boolean(document.fullscreenElement));setFullscreenPending(false)};
     const pending = () => setFullscreenPending(true);
@@ -114,9 +120,9 @@ export function RooHApp() {
   }
   const gated = entry === "permission" || entry === "dormant";
   return (
-    <main className={`rooh-shell entry-${entry}`}>
+    <main className={`rooh-shell entry-${entry} mode-${mode}`}>
       <div className="scene-layer">
-        <CoreScene entry={entry} />
+        {mode!=="minimal" && <CoreScene entry={entry} />}
       </div>
       <div className="neural-vignette" />
       <div className="interface-grain" />
@@ -208,15 +214,18 @@ export function RooHApp() {
           Infinite, 3D Head Scan · Lee Perry-Smith · CC BY 3.0
         </a>
       )}
-      <nav className="workspace-controls" aria-label="کنترل صفحه">
-        <button onClick={() => void executeTool("go_back", {})}>Back</button>
-        <button onClick={() => useRooH.getState().arrange()}>Arrange windows</button>
-        <button onClick={() => void setBrowserFullscreen(!fullscreen).catch(() => set({error:"مرورگر اجازهٔ Fullscreen را نداد."}))}>
-          {fullscreen ? "Exit fullscreen" : fullscreenPending ? "Enter fullscreen" : "Fullscreen"}
-        </button>
-        {!gated && !handEnabled && <button onClick={()=>setHandEnabled(true)}>Enable hand control</button>}
-        {!gated && (voiceEnabled ? <VoiceControls onEnd={() => setVoiceEnabled(false)} /> : <button onClick={() => setVoiceEnabled(true)}>Enable voice</button>)}
-      </nav>
+      {!gated && <nav className="command-dock" aria-label="Laboratory commands">
+        <button title="Back" aria-label="Back" onClick={()=>void executeTool("go_back",{})}><ArrowLeft/></button>
+        {voiceEnabled ? <VoiceControls onEnd={()=>setVoiceEnabled(false)}/> : <button title="Enable voice" aria-label="Enable voice" onClick={()=>setVoiceEnabled(true)}><Mic/></button>}
+        <button title="Hand tracking" aria-label="Hand tracking" aria-pressed={handEnabled} onClick={()=>{if(handEnabled)releaseVideoMedia();setHandEnabled(!handEnabled)}}><Hand/></button>
+        <button title="Reset camera" aria-label="Reset camera" disabled={mode==="minimal"} onClick={()=>window.dispatchEvent(new CustomEvent("rooh:navigate",{detail:{destination:"core"}}))}><Camera/></button>
+        <button title="Arrange workspace" aria-label="Arrange workspace" onClick={()=>useRooH.getState().arrange()}><LayoutGrid/></button>
+        <button title="Conversation and system" aria-label="Conversation and system" aria-pressed={consoleOpen} onClick={()=>setConsoleOpen(!consoleOpen)}><MessageSquare/></button>
+        <button title="Fullscreen" aria-label="Fullscreen" aria-pressed={fullscreen} onClick={()=>void setBrowserFullscreen(!fullscreen).catch(()=>set({error:"Fullscreen is unavailable."}))}><Maximize/></button>
+        <button title="Settings" aria-label="Settings" aria-expanded={settingsOpen} onClick={()=>setSettingsOpen(!settingsOpen)}><Settings/></button>
+      </nav>}
+      {!gated && <div className="environment-switch" aria-label="Environment mode" role="group">{(["laboratory","command","minimal"] as const).map(item=><button key={item} aria-pressed={mode===item} onClick={()=>changeMode(item)}>{item==="laboratory"?"Neural lab":item==="command"?"Command center":"Minimal"}</button>)}</div>}
+      {!gated && (consoleOpen||settingsOpen||mode!=="laboratory") && <LaboratoryConsole mode={mode} settingsOpen={settingsOpen} camera={camera} quality={quality}/>}
       <WhatsAppPanel />
       <WebsiteBuilder />
       <div className="panel-layer">

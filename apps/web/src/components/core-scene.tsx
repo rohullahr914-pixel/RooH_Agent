@@ -225,8 +225,9 @@ function SceneCameraDirector({ reduced }: { reduced: boolean }) {
     target={target} onStart={() => { destination.current = undefined; }}/>;
 }
 function AdaptiveGraphicsController(){
-  const elapsed=useRef(0),slow=useRef(0),average=useRef(.016);
+  const elapsed=useRef(0),slow=useRef(0),average=useRef(.016),frames=useRef(0),sample=useRef(0);
   useFrame((_,delta)=>{
+    frames.current++;sample.current+=delta;if(sample.current>=1){window.dispatchEvent(new CustomEvent("rooh:fps",{detail:Math.round(frames.current/sample.current)}));frames.current=0;sample.current=0;}
     if(delta>.2)return;
     const dt=Math.min(delta,.05);elapsed.current+=dt;
     average.current=average.current*.96+dt*.04;
